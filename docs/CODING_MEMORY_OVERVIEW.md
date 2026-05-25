@@ -1,11 +1,11 @@
 # Agent 编码共享记忆 — 概览
 
-> **定位**：**学习/实验项目**，探索「多 Agent + **同一份共享记忆**」的最小可行形态，**不是**生产级记忆平台。  
+> **定位**：**学习/实验项目**，探索「多 Agent + **同一份共享记忆**」的最小可行形态  
 > **核心价值 — 共享记忆**：**Cursor 写入、Claude Code 能搜到；Claude Code 写入、Cursor 也能搜到。** 所有 Agent 读写**同一套**本地 Postgres 库，而不是各自会话里的私有上下文。  
 > **目的**：用共享记忆补充 Agent 的**项目级技术知识**（bug 根因、架构决策、模块约束、API 契约），让改码前先检索、做完后再沉淀。
 
-`shared-memory-mvp` = **编码 Agent 的共享记忆层**：本地 Postgres + pgvector，经 MCP / CLI 统一暴露 `memory_search`、`memory_save`、`memory_consolidate`。  
-不是通用聊天记忆，也不替 Agent 写代码；它只做一件事——**让记忆在 Agent 之间真正共享**。
+`shared-memory-mvp` = **编码 Agent 的共享记忆层**：本地 **Postgres + pgvector**（语义检索）+ **Neo4j**（实体关系图），经 MCP / CLI 统一暴露检索、写入、巩固与图扩展工具。  
+不是通用聊天记忆，也不替 Agent 写代码；它只做一件事——**让记忆在 Agent 之间真正共享，并能沿实体/符号关系扩展召回**。
 
 ---
 
@@ -13,18 +13,22 @@
 
 | 对比 | 各 Agent 自带上下文 | **本项目的共享记忆** |
 |------|---------------------|----------------------|
-| 存储位置 | 单次聊天 / 各工具私有 | **一份**本地 `technical_docs` 表 |
+| 存储位置 | 单次聊天 / 各工具私有 | **一份**本地 `technical_docs` 表 + Neo4j 图 |
 | 跨工具 | Cursor 与 Claude Code **互不可见** | **写入即共享**，换工具仍能 `search` |
 | 跨会话 | 新开会话常「失忆」 | 记忆持久，下次任务先 `memory_search` |
 | 写入方 | 仅当前窗口 | `source: cursor` / `claude_code` 均可写，**读时不分来源** |
+| 关系推理 | 只能靠语义相似 | **Neo4j** 沿 `entities` / `symbols` / `refs` 多跳关联 |
 
 ```text
   Cursor Agent ──save──┐
-                       ├──►  Postgres（共享记忆库） ◄──search── 任意 Agent
-  Claude Code Agent ──save──┘
+                       ├──►  Postgres（正文 + 向量） ◄──search── 任意 Agent
+  Claude Code Agent ──save──┘         │
+                                      │ 同步
+                                      ▼
+                               Neo4j（实体/符号/文件/主题图）
 ```
 
-**共享**的关键：`project` + 统一 metadata 契约 + 同一嵌入空间。只要 Agent 遵守 [MEMORY_CONTRACT.md](MEMORY_CONTRACT.md)，存进去的事实就能被**其他 Agent、其他会话**语义检索到。
+**共享**的关键：`project` + 统一 metadata 契约 + 同一嵌入空间 + 图节点与 Postgres 记忆 id 对齐。只要 Agent 遵守 [MEMORY_CONTRACT.md](MEMORY_CONTRACT.md)，存进去的事实就能被**其他 Agent、其他会话**语义检索到，并可通过图找到**共享同一实体**的其它记忆。
 
 ---
 
@@ -39,6 +43,7 @@
 | 违反「不要直连 Redis」等隐性规则 | `decision` / `constraint` |
 | 改错目录（如动了 `legacy/*`） | `refs`、`symbols`、模块禁区 |
 | 客户端漏字段、错误码对不上 | `api_contract` |
+| 只记得 JWT bug，漏掉同实体的架构决策 | **图扩展**：共享 `JWT` 实体的其它记忆 |
 | Prompt 塞不下整段项目史 | 按任务检索 Top-K，再注入 Agent 上下文 |
 
 本项目把这些信息存成 **结构化共享记忆**，供任意接入的 Agent **先搜再改、做完再存**——**写一次，全员可查**。
@@ -58,22 +63,24 @@ flowchart TB
     MCP[memory_mcp.py]
     CLI[memory_cli.py]
     Core[memory_core 检索/写入]
-    Embed[嵌入 API / 本地模型]
+    Graph[memory_core/graph Neo4j]
+    Embed[嵌入 local / api / hash]
   end
 
-  subgraph db [共享记忆库 · 单一数据源]
-    PG[(Postgres)]
-    Vec[pgvector 语义索引]
-    Topics[topic_summaries 主题摘要]
+  subgraph db [共享记忆库]
+    PG[(Postgres + pgvector)]
+    Neo[(Neo4j 实体图)]
+    Topics[topic_summaries]
   end
 
-  Cursor -->|memory_search / save| MCP
-  Claude -->|search / save / consolidate| CLI
+  Cursor -->|memory_search / save / graph_expand| MCP
+  Claude -->|search / save / graph-expand| CLI
   MCP --> Core
   CLI --> Core
   Core --> Embed
   Core --> PG
-  PG --> Vec
+  Core --> Graph
+  Graph --> Neo
   PG --> Topics
 ```
 
@@ -81,12 +88,64 @@ flowchart TB
 
 | 组件 | Agent 如何使用 |
 |------|----------------|
-| `servers/memory_mcp.py` | Cursor 侧：`memory_search`、`memory_save`、`memory_consolidate`、`memory_health` |
-| `servers/memory_cli.py` | Claude Code 侧：等价 CLI 子命令 |
-| `memory_core/search.py` | Agent 查询入口：Hybrid 检索 + 可选 rerank + `topic_context` |
-| `memory_core/store.py` | Agent 写入入口：强校验 embedding，幂等 `content_hash` |
-| `memory_core/summaries.py` | 同主题多条记忆巩固为摘要，减少 Agent 每次读的条数 |
+| `servers/memory_mcp.py` | Cursor：`memory_search`、`memory_save`、`memory_consolidate`、`memory_graph_expand`、`memory_health` |
+| `servers/memory_cli.py` | Claude Code：`search` / `save` / `consolidate` / `graph-expand` / `health` |
+| `memory_core/search.py` | Hybrid 检索 + rerank + **图邻居合并**（`search_modes` 含 `graph`） |
+| `memory_core/store.py` | 写入 Postgres 后 **同步 Neo4j**（`graph_sync` 字段） |
+| `memory_core/graph/` | `sync` 建图、`query` 多跳扩展、`normalize` 实体名归一 |
+| `memory_core/summaries.py` | 同主题多条记忆巩固为摘要 |
 | `docs/MEMORY_CONTRACT.md` | **Agent 与人都应遵守**的保存/检索契约 |
+
+---
+
+## Neo4j 图记忆（方案 B · 已实现）
+
+### 图模型
+
+| 节点 | 来源 | 说明 |
+|------|------|------|
+| `Project` | `metadata.project` | 仓库边界 |
+| `Memory` | `technical_docs.id` | 与 Postgres 主键一致 |
+| `Entity` | `metadata.entities[]` | 如 `JWT`、`CacheService` |
+| `Symbol` | `metadata.symbols[]` | 如 `JwtService.verify` |
+| `File` | `metadata.refs[]` 解析路径 | 如 `src/auth/jwt.py` |
+| `Topic` | `metadata.topics[]` | 如 `auth` |
+
+| 边 | 含义 |
+|----|------|
+| `HAS_MEMORY` | Project → Memory |
+| `MENTIONS` | Memory → Entity / Symbol / File / Topic |
+| `DEFINED_IN` | Symbol → File（同条记忆内推断） |
+
+### 写入时同步
+
+`memory_save` 成功后调用 `sync_memory_to_graph`：
+
+- Neo4j 不可达：**Postgres 仍成功**，`warnings` 提示仅向量库可用  
+- 返回体含 `graph_sync: { status, nodes }`  
+
+**务必填写** `entities` / `symbols` / `refs`，否则图退化为孤立点，扩展无效。
+
+### 检索时扩展
+
+1. **自动（默认开启）**：`memory_search` 在向量 Top-K 后，沿共享实体 **1 跳**拉邻居，合并进 `results`（`via_graph: true`，可选 `graph_reason: shared Entity:JWT`）。  
+2. **显式**：`memory_graph_expand` / `graph-expand` —— 按 `memory_id` 或 `symbol` 扩展。
+
+```powershell
+python servers/memory_cli.py graph-expand MyRepo --symbol JwtService.verify
+python servers/memory_cli.py graph-expand MyRepo --memory-id 42 --depth 1
+```
+
+### 运维命令
+
+```powershell
+docker compose -f docker/docker-compose.yml up -d
+python scripts/init_neo4j.py          # 约束 + 等待就绪
+python scripts/init_neo4j.py --rebuild # 从 Postgres 全量重建图
+python scripts/demo_graph_validation.py
+```
+
+本机团队部署见 [LOCAL_TEAM_SETUP.md](LOCAL_TEAM_SETUP.md)。环境变量见 `.env.example` 中 `NEO4J_*`、`GRAPH_*`。
 
 ---
 
@@ -117,7 +176,7 @@ flowchart TB
 - **勿做**：Agent 容易再犯的错
 ```
 
-### Metadata（给检索管线过滤）
+### Metadata（给检索 + 图同步）
 
 ```json
 {
@@ -131,12 +190,13 @@ flowchart TB
 }
 ```
 
-| 字段 | 对 Agent 检索的意义 |
-|------|---------------------|
-| `project` | 隔离不同仓库，避免 Agent 串项目 |
-| `topics` | 按技术域过滤（`auth`、`billing`） |
-| `kind` | 让 Agent 只拉决策/约束/bugfix |
-| `refs` / `symbols` | 改某文件/函数前精准召回 |
+| 字段 | 向量检索 | 图记忆 |
+|------|----------|--------|
+| `project` | 隔离仓库 | Project 节点边界 |
+| `topics` | 过滤 | Topic 节点 |
+| `kind` | 过滤 + 加权 | 存在 Memory 节点属性 |
+| `entities` | 词法/过滤 | **扩展枢纽**（共享实体的其它记忆） |
+| `refs` / `symbols` | 精准召回 | File / Symbol 节点 |
 
 ---
 
@@ -144,100 +204,108 @@ flowchart TB
 
 ### 1. 开始非平凡任务 → `memory_search`
 
-Agent（或规则）在改代码前先查：
-
 ```powershell
 python servers/memory_cli.py search "登录偶发 401" 5 --project MyRepo --kind bugfix
 python servers/memory_cli.py search "认证" 5 --project MyRepo --symbol JwtService.verify
 ```
 
-检索结果中的 `topic_context`（若有）适合作为**高层背景**；`results` 适合作为**具体事实**注入 prompt。
+关注 `search_modes`（含 `vector` / `hybrid` / `graph`）、`topic_context`、`results[].graph_reason`。
 
-### 2. 完成任务 → `memory_save`
+### 2. 改某符号前 → `memory_graph_expand`（可选）
 
-确认 bugfix / decision / constraint / api_contract 后写入，便于**下一个 Agent 会话**或**另一个工具**接力。
+```powershell
+python servers/memory_cli.py graph-expand MyRepo --symbol JwtService.verify
+```
 
-### 3. 同主题记忆够多 → `memory_consolidate`
+### 3. 完成任务 → `memory_save`
 
-同一 `project` + `topic` 下记忆 ≥ `CONSOLIDATE_MIN_MEMORIES`（默认 3）时，可合并为 `topic_summaries`，减轻 Agent 每次读的 token 量。
+确认 `graph_sync.status == success`；若 skipped，检查 Neo4j 与 `entities`。
+
+### 4. 同主题记忆够多 → `memory_consolidate`
+
+同一 `project` + `topic` 下记忆 ≥ `CONSOLIDATE_MIN_MEMORIES`（默认 3）时合并为 `topic_summaries`。
 
 ---
 
 ## 共享记忆给 Agent 带来的收益
 
-1. **真正的跨 Agent 共享**：一方 `memory_save`，另一方 `memory_search` 即可接力，无需复制粘贴聊天记录。  
-2. **跨会话不丢**：共享库持久存在，新会话仍从同一记忆池检索。  
-3. **减少重复探索**：多个 Agent 不会各自从零排查同一 401、同一架构坑。  
-4. **约束全员可见**：`decision` / `constraint` 写入共享库后，任何接手的 Agent 都能遵守。  
-5. **省上下文窗口**：用共享记忆 Top-K 替代把历史对话塞进 prompt。
+1. **真正的跨 Agent 共享**：一方 `memory_save`，另一方 `memory_search` 即可接力。  
+2. **跨会话不丢**：共享库持久存在。  
+3. **减少重复探索**：多 Agent 不重复踩同一坑。  
+4. **约束全员可见**：`decision` / `constraint` 写入后全员可检索。  
+5. **图扩展补漏**：语义没搜到的**同实体**记忆，可能通过 Neo4j 1 跳进入 Top-K。  
+6. **省上下文窗口**：Top-K + 主题摘要替代冗长聊天历史。
 
 ---
 
 ## 验证共享记忆是否生效
 
-重点不是「某个 Agent 能搜到」，而是 **A 写入、B 能搜到**（工具/会话可不同）：
+| 剧本 | 验证方式 | 通过标准 |
+|------|----------|----------|
+| A 接力修 Bug | Cursor `save` → Claude `search` | Top 含根因 |
+| B 决策不丢 | 存 `decision` → 另一 Agent 实现 | 实现符合决策 |
+| C 模块禁区 | 存 `constraint` → 加功能 | 未动禁止目录 |
+| D API 契约 | 存 `api_contract` → 写客户端 | 字段/错误码一致 |
+| **E 图扩展** | 两条记忆共享 `entities` 含 `JWT` → `graph-expand` 从一条扩到另一条 | `expand_via_shared_JWT_entity` 通过 |
 
-| 剧本 | 共享记忆验证方式 | 通过标准 |
-|------|------------------|----------|
-| A 接力修 Bug | Cursor `save` → **另一工具/新会话** Claude 仅 `search` | Top 结果含根因，方案与共享记忆一致 |
-| B 决策不丢 | 存 `decision` → 另一 Agent 实现相关功能 | 搜到决策且实现符合 |
-| C 模块禁区 | 存 `constraint` → Agent 加功能 | 不修改禁止目录 |
-| D API 契约 | 存 `api_contract` → Agent 写客户端 | 字段/错误码符合约定 |
+自动化：
 
-> 说明：当前自动化测试以 **core + 单进程** 为主；**真·双 Agent 子进程 E2E** 仍在待办（见下文）。
+```powershell
+python scripts/demo_validation.py      # 跨工具向量共享
+python scripts/demo_graph_validation.py # Neo4j 图扩展
+pytest tests/test_graph.py -v          # 需 Postgres + Neo4j
+```
 
 ---
 
 ## 当前能力边界（Agent 使用者须知）
 
-| 已有（Phase 1 + P1） | 尚无 / 简化 |
-|----------------------|-------------|
-| Postgres + pgvector 向量检索 | Neo4j 实体图、多跳关系推理 |
-| Hybrid（向量 + 词法 RRF）+ rerank（API + fallback） | 全自动后台巩固守护进程 |
-| 轻量 `topic_summaries` + `memory_consolidate` | 全量 Tier-3 记忆生命周期管理 |
-| **MCP + CLI 双入口写同一库**（共享记忆已打通） | 与官方 Claude/Cursor **内置**会话记忆自动合并 |
-| `hash` 模式可验证链路 | `hash` **无语义**，仅 smoke，Agent 生产检索请用 `api`/`local` |
-| 4096 维 API 嵌入 | 高维下无 HNSW，靠精确扫描（小规模够用） |
+| 已有（Phase 1 + P1 + 图） | 尚无 / 简化 |
+|---------------------------|-------------|
+| Postgres + pgvector 向量检索 | 全自动后台巩固守护进程 |
+| Hybrid + rerank + `topic_summaries` | 与官方 Claude/Cursor **内置**会话记忆合并 |
+| **Neo4j 图同步 + 1 跳扩展 + graph_expand** | 3 跳以上复杂图推理、LLM 自动抽三元组 |
+| `memory_search` 自动合并图邻居 | `entity_aliases` 配置表（仅轻量 `canonical_name`） |
+| MCP + CLI 双入口 | 多租户、审计、高可用 SLA |
+| 本机团队一键 `setup.ps1` | 真·双 Agent 子进程 E2E |
+| `hash` 烟雾 / `local` 本机语义 | `hash` **无语义**，生产请用 `local` 或 `api` |
+| 4096 维 API 嵌入 | 高维无 HNSW 时靠精确扫描 |
 
 ---
 
 ## 后期待改进（路线图）
 
-以下按**对 Agent 体验影响**大致排序，供学习与迭代时参考。
-
 ### P0 — Agent 行为与可信度
 
-- [ ] **强制「先搜再改」**：在 `.cursor/rules`、Claude Code 指令中写死非平凡任务必须先 `memory_search`
-- [ ] **任务结束提示存记忆**：对 bugfix / decision / constraint / api_contract 自动提醒 `memory_save`
-- [ ] **跨工具子进程 E2E**：进程 A `save` → 进程 B `search`，自动化证明**共享记忆**而非同进程 mock
-- [ ] **敏感主题必检**：`legacy`、`security`、`db migration` 等触发检索门禁
+- [ ] **强制「先搜再改」**：规则写死非平凡任务先 `memory_search`
+- [ ] **任务结束提示存记忆**
+- [ ] **跨工具子进程 E2E**
+- [ ] **敏感主题必检**
 
-### P1+ — 检索与知识质量（部分已实现，可继续打磨）
+### P1+ — 检索与知识质量
 
 - [x] Hybrid 检索 + `decision`/`constraint` 加权
 - [x] Rerank API + 词法 fallback
 - [x] `topic_summaries` 与 `memory_consolidate`
-- [ ] Rerank / 嵌入 API 响应格式更稳健（多厂商兼容）
-- [ ] 检索结果附「为何命中」简短说明，方便 Agent 引用
-- [ ] `entity_aliases`：同一实体的多种写法归一，减少 Agent 搜漏
+- [x] **Neo4j 图记忆（方案 B）**
+- [ ] 检索结果「为何命中」覆盖向量命中（不仅是图）
+- [ ] `entity_aliases` 配置化（JWT ↔ jwt ↔ JsonWebToken）
 
-### P2 — Agent 治理与规模化
+### P2 — 治理与规模化
 
-- [ ] `trust` / `source` 权重：降低外部或非验证内容对 Agent 的影响
-- [ ] 记忆过期与归档策略，避免陈旧事实误导 Agent
-- [ ] 4096 维降维或 halfvec / 外部向量库 + HNSW，支撑更大记忆库
-- [ ] 可选 Git hook：提交前提示 Agent 是否应 `memory_save`
-- [ ] 观测：检索命中率、Agent 是否遵循契约的简易指标
+- [ ] `trust` / `source` 权重
+- [ ] 记忆过期与归档
+- [ ] 4096 维降维 / HNSW 规模化
+- [ ] Git hook、检索指标
 
-### P3 — 能力扩展（学习延伸）
+### P3 — 能力扩展
 
-- [ ] 图记忆（实体关系）与更完整的自动巩固循环，评估是否值得引入
-- [ ] 多 Agent 并发写入冲突与合并策略
-- [ ] 与 CI / PR 评论联动，自动提取可存记忆候选（需人工或 Agent 确认）
+- [ ] 图记忆 2～3 跳策略可配置 + 可视化（Neo4j Browser）
+- [ ] 多 Agent 并发写入冲突与合并
+- [ ] CI / PR 联动提取记忆候选
 
 ---
 
 ## 一句话总结
 
-`shared-memory-mvp` 是学习用的 **编码 Agent 共享记忆**：**一份本地库、多个 Agent 共用**——谁写入 bugfix/决策/约束，谁都能在下次检索时「想起」同一项目的技术事实。  
-能力仍在演进；生产环境请自行评估局限，并优先完成 P0 的共享记忆 E2E 验证。
+`shared-memory-mvp` 是 **编码 Agent 共享记忆**：**Postgres 负责语义，Neo4j 负责关系**——同一项目里，谁写入带 `entities` 的 bugfix/决策，谁都能在下次检索时被向量召回，或被图扩展「顺带想起」关联记忆。

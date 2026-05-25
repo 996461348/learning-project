@@ -11,24 +11,34 @@
 | Cursor（MCP `memory_save`） | Claude Code（CLI `search`） | 同一 `technical_docs` |
 | Claude Code（CLI `save`） | Cursor（MCP `memory_search`） | 同一嵌入索引 |
 
-Phase 1：**共享记忆**已打通（MCP + CLI → 同一库）；无图数据库、无生产级后台巩固进程。
+Phase 1+：**共享记忆** + **Neo4j 图扩展**（MCP + CLI → Postgres + Neo4j）；无生产级后台巩固进程。
 
 | Agent 入口 | 共享记忆工具 |
 |------------|----------------|
-| Cursor | MCP：`memory_search` / `memory_save` / `memory_consolidate` / `memory_health` |
-| Claude Code | CLI：`search` / `save` / `consolidate` / `health` |
+| Cursor | MCP：`memory_search` / `memory_save` / `memory_consolidate` / `memory_graph_expand` / `memory_health` |
+| Claude Code | CLI：`search` / `save` / `consolidate` / `graph-expand` / `health` |
 
 架构、工作流、待改进见 [docs/CODING_MEMORY_OVERVIEW.md](docs/CODING_MEMORY_OVERVIEW.md)。
 
-## 快速开始
+## 快速开始（一键）
 
 ```powershell
 cd c:\Users\zfy\Desktop\shared-memory-mvp
+.\scripts\setup.ps1
+```
+
+等价于：创建 venv → 安装依赖 → 复制 `.env` → 启动 Docker Postgres → `init_db` → 自检 → 健康探测。
+
+手动步骤见下方；**本机团队多人共用一台库**见 [docs/LOCAL_TEAM_SETUP.md](docs/LOCAL_TEAM_SETUP.md)。
+
+<details>
+<summary>手动安装</summary>
+
+```powershell
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements-dev.txt
 copy .env.example .env
-# 默认 EMBEDDER_MODE=hash：仅验证共享记忆读写链路；真实语义检索请切 api/local。
 
 docker compose -f docker/docker-compose.yml up -d
 python scripts/init_db.py
@@ -36,6 +46,8 @@ python scripts/self_check.py
 pytest tests/ -v
 python scripts/demo_validation.py
 ```
+
+</details>
 
 ## API 嵌入（共享记忆语义检索推荐）
 
@@ -61,6 +73,7 @@ python servers/memory_cli.py consolidate MyRepo auth
 
 ## 文档
 
+- [docs/LOCAL_TEAM_SETUP.md](docs/LOCAL_TEAM_SETUP.md) — **本机团队**：一台 Postgres，多人 MCP/CLI
 - [docs/CODING_MEMORY_OVERVIEW.md](docs/CODING_MEMORY_OVERVIEW.md) — **共享记忆**架构、Agent 工作流、路线图
 - [docs/MEMORY_CONTRACT.md](docs/MEMORY_CONTRACT.md) — 跨 Agent 统一写入/检索契约
 - [docs/SELF_CHECK.md](docs/SELF_CHECK.md) — 自检与共享记忆相关限制

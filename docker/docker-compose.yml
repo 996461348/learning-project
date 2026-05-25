@@ -16,5 +16,25 @@ services:
       retries: 10
     restart: unless-stopped
 
+  neo4j:
+    image: neo4j:5-community
+    container_name: shared-memory-mvp-neo4j
+    ports:
+      - "${NEO4J_HTTP_PORT:-7474}:7474"
+      - "${NEO4J_BOLT_PORT:-7687}:7687"
+    volumes:
+      - shared_memory_neo4j_data:/data
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-memory_dev}
+      NEO4J_PLUGINS: '[]'
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p memory_dev 'RETURN 1'"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 40s
+    restart: unless-stopped
+
 volumes:
   shared_memory_pg_data:
+  shared_memory_neo4j_data:

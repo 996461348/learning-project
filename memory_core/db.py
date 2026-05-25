@@ -1,13 +1,69 @@
+import logging
 import re
+from contextlib import contextmanager
+from typing import Generator
 
 import psycopg2
+from psycopg2 import pool
 from psycopg2.extensions import connection as PgConnection
 
-from memory_core.config import EMBED_DIM, PG_CONN
+from memory_core.config import EMBED_DIM, PG_CONN, PG_CONNECT_TIMEOUT
+
+logger = logging.getLogger(__name__)
+
+_pool: pool.ThreadedConnectionPool | None = None
+
+
+class _PooledConnection:
+    """Wrap pooled connection so conn.close() returns to pool."""
+
+    __slots__ = ("_conn", "_pool", "_returned")
+
+    def __init__(self, conn: PgConnection, pool_ref: pool.ThreadedConnectionPool) -> None:
+        self._conn = conn
+        self._pool = pool_ref
+        self._returned = False
+
+    def close(self) -> None:
+        if not self._returned:
+            self._pool.putconn(self._conn)
+            self._returned = True
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+    def __enter__(self):
+        return self._conn.__enter__()
+
+    def __exit__(self, *args):
+        return self._conn.__exit__(*args)
+
+
+def _get_pool() -> pool.ThreadedConnectionPool:
+    global _pool
+    if _pool is None:
+        _pool = pool.ThreadedConnectionPool(
+            minconn=1,
+            maxconn=int(__import__("os").environ.get("PG_POOL_SIZE", "8")),
+            dsn=PG_CONN,
+            connect_timeout=PG_CONNECT_TIMEOUT,
+        )
+        logger.debug("Postgres connection pool ready")
+    return _pool
 
 
 def get_connection() -> PgConnection:
-    return psycopg2.connect(PG_CONN)
+    raw = _get_pool().getconn()
+    return _PooledConnection(raw, _get_pool())  # type: ignore[return-value]
+
+
+@contextmanager
+def db_connection() -> Generator[PgConnection, None, None]:
+    conn = get_connection()
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def _split_sql_statements(sql: str) -> list[str]:
@@ -37,9 +93,6 @@ def ensure_schema(conn: PgConnection | None = None) -> None:
             "{{EMBED_DIM}}", str(EMBED_DIM)
         )
         for stmt in _split_sql_statements(schema_sql):
-            # pgvector's HNSW opclass supports up to 2000 dimensions for vector.
-            # 4096-dim API models still work with exact scan (`ORDER BY <=>`),
-            # just without this approximate index.
             if EMBED_DIM > 2000 and "technical_docs_embedding_idx" in stmt:
                 continue
             with conn.cursor() as cur:
@@ -54,3 +107,10 @@ def ensure_schema(conn: PgConnection | None = None) -> None:
     finally:
         if own and conn:
             conn.close()
+
+
+def close_pool() -> None:
+    global _pool
+    if _pool is not None:
+        _pool.closeall()
+        _pool = None

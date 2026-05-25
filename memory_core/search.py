@@ -213,11 +213,21 @@ def search_memories(
     if not rerank_applied:
         final_results = pre_rerank[:limit]
 
+    graph_merged = False
+    if project:
+        from memory_core.graph.query import merge_graph_into_search_results
+
+        final_results, graph_merged = merge_graph_into_search_results(
+            final_results, project, limit=limit
+        )
+
     modes = ["vector"]
     if use_hybrid:
         modes.append("hybrid")
     if rerank_applied:
         modes.append("rerank")
+    if graph_merged:
+        modes.append("graph")
 
     return {
         "status": "success",

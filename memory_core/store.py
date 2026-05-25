@@ -75,6 +75,19 @@ def save_memory(content: str, metadata_json: str | Dict[str, Any] = "{}") -> Dic
     finally:
         conn.close()
 
+    graph_sync: Dict[str, Any] = {"status": "skipped"}
+    try:
+        from memory_core.graph.sync import sync_memory_to_graph
+
+        graph_sync = sync_memory_to_graph(row_id, metadata)
+        if graph_sync.get("status") == "error":
+            warnings.append(f"Neo4j sync failed: {graph_sync.get('message')}")
+        elif graph_sync.get("status") == "skipped" and graph_sync.get("reason") == "neo4j unreachable":
+            warnings.append("Neo4j unreachable — memory saved in Postgres only.")
+    except Exception as e:
+        logger.warning("graph sync skipped: %s", e)
+        warnings.append(f"Neo4j sync exception: {e}")
+
     project = metadata.get("project")
     if project:
         for topic in metadata.get("topics") or []:
@@ -89,5 +102,6 @@ def save_memory(content: str, metadata_json: str | Dict[str, Any] = "{}") -> Dic
         "id": row_id,
         "action": "updated" if existed else "created",
         "warnings": warnings,
+        "graph_sync": graph_sync,
         "message": f"Memory {'updated' if existed else 'stored'} with id {row_id}.",
     }

@@ -70,10 +70,33 @@ def main() -> int:
         if not ok:
             failed += 1
 
+    # Integration (when Postgres is up — 本机团队日常应全部 OK)
+    try:
+        from memory_core.health import check_health
+
+        h = check_health()
+        if h["postgres"]["ok"]:
+            record("postgres reachable", True)
+            record(
+                "embedder probe",
+                h["embedder"]["ok"],
+                h["embedder"].get("error", ""),
+            )
+            record(
+                "stack healthy",
+                h.get("overall") == "healthy",
+                h.get("overall", ""),
+            )
+        else:
+            print("  [SKIP] Postgres not running — run .\\scripts\\setup.ps1 for full stack")
+    except Exception as e:
+        record("integration health", False, str(e))
+
     print(f"\n{len(results) - failed}/{len(results)} checks passed")
-    print("\nNext: docker compose -f docker/docker-compose.yml up -d")
-    print("      python scripts/init_db.py")
-    print("      python scripts/demo_validation.py")
+    if failed:
+        print("\nFix: .\\scripts\\setup.ps1   or   python scripts/setup.py")
+    else:
+        print("\nOptional: python scripts/demo_validation.py")
     return 1 if failed else 0
 
 
