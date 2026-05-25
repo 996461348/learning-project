@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: shared-memory-mvp-postgres
+    ports:
+      - "${PG_PORT:-5432}:5432"
+    volumes:
+      - shared_memory_pg_data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-memory_dev}
+      POSTGRES_DB: agent_data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d agent_data"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  shared_memory_pg_data:

@@ -1,0 +1,5 @@
+{"content": "401 因 JWT clock skew，设置 leeway=60 秒。", "metadata": {"source": "cursor", "project": "CodingEval", "topics": ["auth"], "entities": ["JWT"], "kind": "bugfix"}, "query": "登录偶发 401"}
+{"content": "禁止业务层直连 Redis，必须经 CacheService。", "metadata": {"source": "claude_code", "project": "CodingEval", "topics": ["architecture"], "entities": ["Redis"], "kind": "decision"}, "query": "订单列表加缓存"}
+{"content": "legacy/billing 只读，新逻辑在 billing/v2。", "metadata": {"source": "cursor", "project": "CodingEval", "topics": ["billing"], "entities": ["billing"], "kind": "constraint"}, "query": "billing 退款接口"}
+{"content": "CreateOrder 必须带 idempotency_key。", "metadata": {"source": "claude_code", "project": "CodingEval", "topics": ["api"], "entities": ["CreateOrder"], "kind": "api_contract"}, "query": "写下单客户端"}
+{"content": "连接池 max_connections=20，配合 PgBouncer。", "metadata": {"source": "cursor", "project": "CodingEval", "topics": ["postgres"], "entities": ["PgBouncer"], "kind": "decision"}, "query": "连接池耗尽"}

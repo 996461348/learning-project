@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "shared-memory": {
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "scripts/run_mcp.ps1"
+      ]
+    }
+  }
+}

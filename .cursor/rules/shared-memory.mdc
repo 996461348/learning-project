@@ -1,0 +1,25 @@
+---
+description: Shared technical memory (Cursor + Claude Code)
+alwaysApply: true
+---
+
+# Shared Memory（共享记忆）
+
+本地 **共享记忆库**（Postgres）：与 Claude Code **同库**——你写入的记忆，对方能搜到；对方写入的，你也能搜到。
+
+## Before non-trivial coding
+
+1. Call **`memory_search`** on the **shared** store; set `project` to this repo name.
+2. Prefer shared memories (decisions/constraints/bugfixes) over assumptions.
+
+## After completing a task
+
+Call **`memory_save`** so Claude Code / other sessions can retrieve it from the **shared** store (`docs/MEMORY_CONTRACT.md`).
+
+Required metadata: `source`, `project`, `topics`, `entities` (recommended), `kind`, `refs`.
+
+## Troubleshooting
+
+Run **`memory_health`**. If Postgres is down:
+
+`docker compose -f docker/docker-compose.yml up -d` then `python scripts/init_db.py`
